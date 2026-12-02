@@ -2,7 +2,7 @@
 .SYNOPSIS
     Toolkit de Diagnóstico y Optimización para Taller - Windows 11
 .DESCRIPTION
-    Permite auditar estado de hardware/drivers/sistema y aplicar optimizaciones seguras.
+    Permite auditar estado de hardware/batería/drivers/sistema y aplicar optimizaciones seguras.
     Requiere PowerShell 5.1+ o 7+ con privilegios de Administrador.
 #>
 
@@ -47,8 +47,34 @@ function Invoke-DiagnosticoTaller {
         Get-PhysicalDisk | Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus, @{N='SizeGB';E={[math]::Round($_.Size/1GB,0)}} | Format-Table -AutoSize
     } catch { Write-Log "No se pudo consultar Get-PhysicalDisk: $_" "WARN" }
 
-    # 3. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM)
-    Write-Host "--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
+    # 3. Estado de Batería y Reporte HTML
+    Write-Host "--- Estado de Batería ---" -ForegroundColor Yellow
+    try {
+        $Baterias = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
+        if ($Baterias) {
+            foreach ($bat in $Baterias) {
+                $EstadoLegible = switch ($bat.BatteryStatus) {
+                    1 { "Descargando" }
+                    2 { "Conectada a CA / Cargando" }
+                    3 { "Completamente cargada" }
+                    4 { "Baja" }
+                    5 { "Crítica" }
+                    default { "Código $($bat.BatteryStatus)" }
+                }
+                Write-Log "Batería: $($bat.Name) | Carga: $($bat.EstimatedChargeRemaining)% | Estado: $EstadoLegible" "OK"
+            }
+            $ReporteBat = "$LogDir\BatteryReport_$(Get-Date -Format 'yyyyMMdd_HHmmss').html"
+            powercfg.exe /batteryreport /output "$ReporteBat" | Out-Null
+            if (Test-Path $ReporteBat) {
+                Write-Log "Reporte detallado guardado en: $ReporteBat" "OK"
+            }
+        } else {
+            Write-Log "No se detectó batería instalada (equipo de escritorio o sin batería)." "WARN"
+        }
+    } catch { Write-Log "Error consultando batería: $_" "WARN" }
+
+    # 4. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM)
+    Write-Host "`n--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
     try {
         $FallasDriver = Get-PnpDevice | Where-Object {
             $_.Present -eq $true -and
@@ -68,7 +94,7 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Error consultando dispositivos PnP: $_" "ERROR" }
 
-    # 4. Últimos Errores Críticos / BSOD (Últimos 7 días)
+    # 5. Últimos Errores Críticos / BSOD (Últimos 7 días)
     Write-Host "`n--- Eventos Críticos (Kernel-Power / BugCheck - Últimos 7 días) ---" -ForegroundColor Yellow
     try {
         $Eventos = Get-WinEvent -FilterHashtable @{
@@ -200,7 +226,7 @@ function Show-Menu {
         Write-Host "==========================================================" -ForegroundColor Cyan
         Write-Host " Logs guardados en: $LogDir" -ForegroundColor DarkGray
         Write-Host ""
-        Write-Host "  [1] Diagnóstico Completo (Discos, Drivers, BSOD) [Solo Lectura]" -ForegroundColor Green
+        Write-Host "  [1] Diagnóstico Completo (Discos, Batería, Drivers, BSOD) [Solo Lectura]" -ForegroundColor Green
         Write-Host "  [2] Crear Punto de Restauración + Respaldo de Drivers" -ForegroundColor Yellow
         Write-Host "  [3] Reparar Sistema (DISM + SFC) y Limpiar Temporales" -ForegroundColor Cyan
         Write-Host "  [4] Aplicar Optimización Segura (Energía, RAM, Visual)" -ForegroundColor Cyan
