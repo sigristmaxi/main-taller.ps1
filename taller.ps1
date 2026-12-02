@@ -2,7 +2,8 @@
 .SYNOPSIS
     Toolkit de Diagnóstico y Optimización para Taller - Windows 11
 .DESCRIPTION
-    Permite auditar estado de hardware/batería/drivers/sistema y aplicar optimizaciones seguras.
+    Permite auditar estado de hardware/batería/drivers/sistema, generar reporte HTML
+    con Hardware IDs para Driver Identifier y aplicar optimizaciones seguras.
     Requiere PowerShell 5.1+ o 7+ con privilegios de Administrador.
 #>
 
@@ -27,16 +28,109 @@ function Write-Log {
 }
 
 # ==============================================================================
+# FUNCIÓN AUXILIAR: REPORTE HTML DE DRIVERS CON FALLA (DRIVER IDENTIFIER)
+# ==============================================================================
+function Export-ReporteDriversFallaHtml {
+    param(
+        [Parameter(Mandatory = $true)]
+        [array]$DispositivosConFalla,
+        [string]$EquipoInfo = "Equipo Windows 11"
+    )
+
+    $RutaHtml = "$LogDir\DriversFalla_$(Get-Date -Format 'yyyyMMdd_HHmmss').html"
+    $Firmados = Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue
+
+    $FilasHtml = foreach ($dev in $DispositivosConFalla) {
+        $HwId = ($dev.HardwareID | Select-Object -First 1)
+        $InfoDriver = $Firmados | Where-Object { $_.DeviceID -eq $dev.InstanceId } | Select-Object -First 1
+
+        $VersionDriver = if ($InfoDriver -and $InfoDriver.DriverVersion) { $InfoDriver.DriverVersion } else { "Sin driver / N/D" }
+        $FechaDriver   = if ($InfoDriver -and $InfoDriver.DriverDate) {
+            try { ([Management.ManagementDateTimeConverter]::ToDateTime($InfoDriver.DriverDate)).ToString("yyyy-MM-dd") } catch { "N/D" }
+        } else { "N/D" }
+
+        $NombreEsc = [System.Net.WebUtility]::HtmlEncode($dev.FriendlyName)
+        $ClaseEsc  = [System.Net.WebUtility]::HtmlEncode($dev.Class)
+        $ProbEsc   = [System.Net.WebUtility]::HtmlEncode("$($dev.ConfigManagerErrorCode) ($($dev.Problem))")
+        $HwIdEsc   = [System.Net.WebUtility]::HtmlEncode($HwId)
+        $VerEsc    = [System.Net.WebUtility]::HtmlEncode($VersionDriver)
+        $FechaEsc  = [System.Net.WebUtility]::HtmlEncode($FechaDriver)
+
+        if ($HwId) {
+            $UrlDI = "https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))"
+            $EnlaceHtml = "<a href=`"$UrlDI`" target=`"_blank`" rel=`"noopener noreferrer`">Buscar HWID</a>"
+        } else {
+            $EnlaceHtml = "Sin HWID"
+        }
+
+        "<tr><td>$NombreEsc</td><td>$ClaseEsc</td><td>$ProbEsc</td><td><code>$HwIdEsc</code></td><td>$VerEsc</td><td>$FechaEsc</td><td>$EnlaceHtml</td></tr>"
+    }
+
+    $TablaFilas = ($FilasHtml -join "`n")
+    $EquipoEsc  = [System.Net.WebUtility]::HtmlEncode($EquipoInfo)
+    $FechaGen   = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+
+    $HtmlDoc = @"
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Reporte de Drivers con Falla - Taller</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 24px; background: #12151c; color: #e6edf3; }
+  h1 { margin: 0 0 8px 0; font-size: 20px; color: #58a6ff; }
+  .meta { color: #9da7b3; font-size: 13px; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; background: #1b202b; font-size: 13px; }
+  th, td { border: 1px solid #2d3546; padding: 8px 10px; text-align: left; }
+  th { background: #242b3a; color: #f0f6fc; }
+  code { background: #0d1117; padding: 2px 6px; border-radius: 4px; color: #79c0ff; }
+  a { color: #58a6ff; text-decoration: none; font-weight: 600; }
+  a:hover { text-decoration: underline; }
+  .nota { margin-top: 14px; font-size: 12px; color: #d29922; }
+</style>
+</head>
+<body>
+  <h1>Reporte de Dispositivos Presentes con Falla de Driver</h1>
+  <div class="meta">$EquipoEsc | Generado: $FechaGen</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Dispositivo</th>
+        <th>Clase</th>
+        <th>Código / Problema</th>
+        <th>Hardware ID Principal</th>
+        <th>Versión Actual</th>
+        <th>Fecha Driver</th>
+        <th>Driver Identifier</th>
+      </tr>
+    </thead>
+    <tbody>
+      $TablaFilas
+    </tbody>
+  </table>
+  <div class="nota">Nota: El enlace abre la búsqueda por Hardware ID en Driver Identifier; la descarga final del paquete requiere intervención manual en el navegador.</div>
+</body>
+</html>
+"@
+
+    Set-Content -Path $RutaHtml -Value $HtmlDoc -Encoding UTF8
+    return $RutaHtml
+}
+
+# ==============================================================================
 # BLOQUE 1: DIAGNÓSTICO (SOLO LECTURA - NO ALTERA EL SISTEMA)
 # ==============================================================================
 function Invoke-DiagnosticoTaller {
     Clear-Host
     Write-Host "=== INICIANDO DIAGNÓSTICO DE SISTEMA Y HARDWARE ===" -ForegroundColor Cyan
 
+    $EquipoResumen = "Equipo Windows 11"
+
     # 1. Info Básica del Equipo y SO
     try {
         $OS = Get-CimInstance Win32_OperatingSystem
         $CS = Get-CimInstance Win32_ComputerSystem
+        $EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
         Write-Log "Equipo: $($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB"
         Write-Log "SO: $($OS.Caption) (Compilación $($OS.BuildNumber)) | Último arranque: $($OS.LastBootUpTime)"
     } catch { Write-Log "Error leyendo info del sistema: $_" "ERROR" }
@@ -73,15 +167,15 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Error consultando batería: $_" "WARN" }
 
-    # 4. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM)
+    # 4. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM) + Reporte HTML
     Write-Host "`n--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
     try {
-        $FallasDriver = Get-PnpDevice | Where-Object {
+        $FallasDriver = @(Get-PnpDevice | Where-Object {
             $_.Present -eq $true -and
             $_.ConfigManagerErrorCode -ne 0 -and
             $_.Problem -ne 'CM_PROB_PHANTOM'
-        }
-        if ($FallasDriver) {
+        })
+        if ($FallasDriver.Count -gt 0) {
             foreach ($dev in $FallasDriver) {
                 $HwId = ($dev.HardwareID | Select-Object -First 1)
                 Write-Log "FALLA: $($dev.FriendlyName) | Código: $($dev.ConfigManagerErrorCode) ($($dev.Problem)) | HWID: $HwId" "ERROR"
@@ -89,6 +183,8 @@ function Invoke-DiagnosticoTaller {
                     Write-Host "   -> Buscar en DriverIdentifier: https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))" -ForegroundColor DarkGray
                 }
             }
+            $RutaHtmlDrivers = Export-ReporteDriversFallaHtml -DispositivosConFalla $FallasDriver -EquipoInfo $EquipoResumen
+            Write-Log "Reporte HTML de drivers con falla generado en: $RutaHtmlDrivers" "OK"
         } else {
             Write-Log "No hay dispositivos presentes con falla real de driver." "OK"
         }
