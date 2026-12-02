@@ -80,7 +80,8 @@ function Export-ReporteDriversFallaHtml {
     }
 
     $TablaFilas = ($FilasHtml -join "`n")
-    $EquipoEsc  = Convert-ToHtmlEncoded $EquipoInfo$FechaGen   = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    $EquipoEsc  = Convert-ToHtmlEncoded $EquipoInfo
+    $FechaGen   = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
     $HtmlDoc = @"
 <!DOCTYPE html>
@@ -103,7 +104,7 @@ function Export-ReporteDriversFallaHtml {
 </head>
 <body>
   <h1>Reporte de Dispositivos Presentes con Falla de Driver</h1>
-  <div class="meta">$EquipoEsc \vert{} Generado:$FechaGen</div>
+  <div class="meta">$EquipoEsc | Generado: $FechaGen</div>
   <table>
     <thead>
       <tr>
@@ -125,7 +126,7 @@ function Export-ReporteDriversFallaHtml {
 </html>
 "@
 
-    Set-Content -Path $RutaHtml -Value$HtmlDoc -Encoding UTF8
+    Set-Content -Path $RutaHtml -Value $HtmlDoc -Encoding UTF8
     return $RutaHtml
 }
 
@@ -138,19 +139,21 @@ function Export-DiagnosticoUnificadoHtml {
         [hashtable]$Datos
     )
 
-    $NombreMaquina = Get-NombreSeguroArchivo -Texto $EtiquetaEquipo$Stamp         = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $NombreMaquina = Get-NombreSeguroArchivo -Texto $EtiquetaEquipo
+    $Stamp         = Get-Date -Format 'yyyyMMdd_HHmmss'
     $RutaHtml      = "$LogDir\DiagnosticoCompleto_${NombreMaquina}_${Stamp}.html"
     $FechaGen      = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
-    $ResumenEsc = Convert-ToHtmlEncoded$Datos.ResumenEquipo
-    $CpuEsc     = Convert-ToHtmlEncoded$Datos.CpuInfo
-    $TempEsc    = Convert-ToHtmlEncoded$Datos.TempInfo
-    $BatEsc     = Convert-ToHtmlEncoded$Datos.BateriaInfo
-    $DefEsc     = Convert-ToHtmlEncoded$Datos.DefenderInfo
-    $DumpEsc    = Convert-ToHtmlEncoded$Datos.MinidumpInfo
+    $ResumenEsc = Convert-ToHtmlEncoded $Datos.ResumenEquipo
+    $CpuEsc     = Convert-ToHtmlEncoded $Datos.CpuInfo
+    $TempEsc    = Convert-ToHtmlEncoded $Datos.TempInfo
+    $BatEsc     = Convert-ToHtmlEncoded $Datos.BateriaInfo
+    $DefEsc     = Convert-ToHtmlEncoded $Datos.DefenderInfo
+    $DumpEsc    = Convert-ToHtmlEncoded $Datos.MinidumpInfo
 
-    $FilasDiscos = if ($Datos.Discos.Count -gt 0) { ($Datos.Discos | ForEach-Object {
-            "<tr><td>$(Convert-ToHtmlEncoded$_.Disco)</td><td>$(Convert-ToHtmlEncoded$_.Tipo)</td><td>$(Convert-ToHtmlEncoded$_.Salud)</td><td>$(Convert-ToHtmlEncoded$_.Tamano)</td></tr>"
+    $FilasDiscos = if ($Datos.Discos.Count -gt 0) {
+        ($Datos.Discos | ForEach-Object {
+            "<tr><td>$(Convert-ToHtmlEncoded $_.Disco)</td><td>$(Convert-ToHtmlEncoded $_.Tipo)</td><td>$(Convert-ToHtmlEncoded $_.Salud)</td><td>$(Convert-ToHtmlEncoded $_.Tamano)</td></tr>"
         }) -join "`n"
     } else { "<tr><td colspan='4'>Sin datos de discos físicos</td></tr>" }
 
@@ -160,8 +163,9 @@ function Export-DiagnosticoUnificadoHtml {
         }) -join "`n"
     } else { "<tr><td colspan='4'>Sin volúmenes lógicos</td></tr>" }
 
-    $FilasRed = if ($Datos.Red.Count -gt 0) { ($Datos.Red | ForEach-Object {
-            "<tr><td>$(Convert-ToHtmlEncoded$_.Adaptador)</td><td>$(Convert-ToHtmlEncoded$_.IP)</td><td>$(Convert-ToHtmlEncoded$_.Gateway)</td><td>$(Convert-ToHtmlEncoded$_.DNS)</td><td>$(Convert-ToHtmlEncoded$_.Conectividad)</td></tr>"
+    $FilasRed = if ($Datos.Red.Count -gt 0) {
+        ($Datos.Red | ForEach-Object {
+            "<tr><td>$(Convert-ToHtmlEncoded $_.Adaptador)</td><td>$(Convert-ToHtmlEncoded $_.IP)</td><td>$(Convert-ToHtmlEncoded $_.Gateway)</td><td>$(Convert-ToHtmlEncoded $_.DNS)</td><td>$(Convert-ToHtmlEncoded $_.Conectividad)</td></tr>"
         }) -join "`n"
     } else { "<tr><td colspan='5'>Sin adaptadores activos o sin datos de red</td></tr>" }
 
@@ -171,9 +175,11 @@ function Export-DiagnosticoUnificadoHtml {
         }) -join "`n"
     } else { "<tr><td colspan='3'>Sin procesos en Temp o rutas AppData fuera de lo común</td></tr>" }
 
-    $FilasDrivers = if ($Datos.DriversFalla.Count -gt 0) { ($Datos.DriversFalla | ForEach-Object {
-            $HwId =$_.HwId
-            $Link = if ($HwId) {$Url = "https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))"
+    $FilasDrivers = if ($Datos.DriversFalla.Count -gt 0) {
+        ($Datos.DriversFalla | ForEach-Object {
+            $HwId = $_.HwId
+            $Link = if ($HwId) {
+                $Url = "https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))"
                 "<a href=`"$Url`" target=`"_blank`" rel=`"noopener noreferrer`">Buscar HWID</a>"
             } else { "Sin HWID" }
             "<tr><td>$(Convert-ToHtmlEncoded $_.Dispositivo)</td><td>$(Convert-ToHtmlEncoded $_.Problema)</td><td><code>$(Convert-ToHtmlEncoded $HwId)</code></td><td>$Link</td></tr>"
@@ -259,7 +265,7 @@ function Export-DiagnosticoUnificadoHtml {
 </html>
 "@
 
-    Set-Content -Path $RutaHtml -Value$HtmlDoc -Encoding UTF8
+    Set-Content -Path $RutaHtml -Value $HtmlDoc -Encoding UTF8
     return $RutaHtml
 }
 
@@ -289,23 +295,27 @@ function Invoke-DiagnosticoTaller {
 
     # 1. Info Básica del Equipo, SO y Carga/Temperatura CPU
     try {
-        $OS  = Get-CimInstance Win32_OperatingSystem$CS  = Get-CimInstance Win32_ComputerSystem
-        $Cpu = Get-CimInstance Win32_Processor | Select-Object -First 1$EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
+        $OS  = Get-CimInstance Win32_OperatingSystem
+        $CS  = Get-CimInstance Win32_ComputerSystem
+        $Cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
         $EtiquetaMaquina = "$($CS.Manufacturer)_$($CS.Model)"
-        $DatosReporte.ResumenEquipo =$EquipoResumen
+        $DatosReporte.ResumenEquipo = $EquipoResumen
         Write-Log "Equipo: $($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB"
         Write-Log "SO: $($OS.Caption) (Compilación $($OS.BuildNumber)) | Último arranque: $($OS.LastBootUpTime)"
-        if ($Cpu) {$DatosReporte.CpuInfo = "$($Cpu.Name) | Carga actual: $($Cpu.LoadPercentage)%"
+        if ($Cpu) {
+            $DatosReporte.CpuInfo = "$($Cpu.Name) | Carga actual: $($Cpu.LoadPercentage)%"
             Write-Log "CPU: $($Cpu.Name) | Carga actual: $($Cpu.LoadPercentage)%"
         }
     } catch { Write-Log "Error leyendo info del sistema/CPU: $_" "ERROR" }
 
     try {
         $Zonas = Get-CimInstance -Namespace "root\wmi" -ClassName "MSAcpi_ThermalZoneTemperature" -ErrorAction SilentlyContinue
-        if ($Zonas) {$LecturasTemp = @()
-            foreach ($z in$Zonas) {
+        if ($Zonas) {
+            $LecturasTemp = @()
+            foreach ($z in $Zonas) {
                 $TempC = [math]::Round((($z.CurrentTemperature / 10) - 273.15), 1)
-                if ($TempC -gt 0 -and$TempC -lt 130) {
+                if ($TempC -gt 0 -and $TempC -lt 130) {
                     $NivelTemp = if ($TempC -ge 85) { "WARN" } else { "OK" }
                     Write-Log "Sensor térmico ($($z.InstanceName)): $TempC °C" $NivelTemp
                     $LecturasTemp += "$TempC °C"
@@ -389,20 +399,22 @@ function Invoke-DiagnosticoTaller {
     Write-Host "`n--- Estado de Batería ---" -ForegroundColor Yellow
     try {
         $Baterias = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
-        if ($Baterias) {$StaticBat = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
+        if ($Baterias) {
+            $StaticBat = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
             $FullBat   = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryFullChargedCapacity" -ErrorAction SilentlyContinue
 
             $SaludTexto = ""
-            if ($StaticBat -and$FullBat) {
+            if ($StaticBat -and $FullBat) {
                 $s = ($StaticBat | Select-Object -First 1).DesignedCapacity
                 $f = ($FullBat | Select-Object -First 1).FullChargedCapacity
-                if ($s -gt 0 -and$f -gt 0) {
-                    $SaludPct = [math]::Round(($f / $s) * 100, 1)$SaludTexto = " | Salud estimada: $SaludPct% ($f / $s mWh)"
+                if ($s -gt 0 -and $f -gt 0) {
+                    $SaludPct = [math]::Round(($f / $s) * 100, 1)
+                    $SaludTexto = " | Salud estimada: $SaludPct% ($f / $s mWh)"
                 }
             }
 
             $LineasBat = @()
-            foreach ($bat in$Baterias) {
+            foreach ($bat in $Baterias) {
                 $EstadoLegible = switch ($bat.BatteryStatus) {
                     1 { "Descargando" }
                     2 { "Conectada a CA / Cargando" }
@@ -413,7 +425,7 @@ function Invoke-DiagnosticoTaller {
                 }
                 $MsgBat = "Batería: $($bat.Name) | Carga: $($bat.EstimatedChargeRemaining)% | Estado: $EstadoLegible$SaludTexto"
                 Write-Log $MsgBat "OK"
-                $LineasBat +=$MsgBat
+                $LineasBat += $MsgBat
             }
             $DatosReporte.BateriaInfo = ($LineasBat -join " ; ")
 
@@ -435,11 +447,11 @@ function Invoke-DiagnosticoTaller {
             $NivelDef = if ($MpStatus.RealTimeProtectionEnabled) { "OK" } else { "WARN" }
             $MsgDef = "RTP: $($MpStatus.RealTimeProtectionEnabled) | Definiciones: $($MpStatus.AntivirusSignatureVersion) (Última act.: $($MpStatus.AntivirusSignatureLastUpdated))"
             Write-Log "Defender $MsgDef" $NivelDef
-            $DatosReporte.DefenderInfo =$MsgDef
+            $DatosReporte.DefenderInfo = $MsgDef
         }
-        $Amenazas = Get-MpThreatDetection -ErrorAction SilentlyContinue \vert{} Where-Object {$_.ThreatStatusID -in 1, 2 }
+        $Amenazas = Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.ThreatStatusID -in 1, 2 }
         if ($Amenazas) {
-            foreach ($am in$Amenazas) {
+            foreach ($am in $Amenazas) {
                 Write-Log "Amenaza registrada: $($am.ThreatName) | Ruta: $($am.Resources)" "WARN"
             }
         } else {
@@ -498,13 +510,14 @@ function Invoke-DiagnosticoTaller {
     Write-Host "`n--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
     try {
         $FallasDriver = @(Get-PnpDevice | Where-Object {
-            $_.Present -eq$true -and
-            $_.ConfigManagerErrorCode -ne 0 -and$_.Problem -ne 'CM_PROB_PHANTOM'
+            $_.Present -eq $true -and
+            $_.ConfigManagerErrorCode -ne 0 -and
+            $_.Problem -ne 'CM_PROB_PHANTOM'
         })
         if ($FallasDriver.Count -gt 0) {
-            foreach ($dev in$FallasDriver) {
+            foreach ($dev in $FallasDriver) {
                 $HwId = ($dev.HardwareID | Select-Object -First 1)
-                Write-Log "FALLA: $($dev.FriendlyName) \vert{} Código: $($dev.ConfigManagerErrorCode) ($($dev.Problem)) \vert{} HWID:$HwId" "ERROR"
+                Write-Log "FALLA: $($dev.FriendlyName) | Código: $($dev.ConfigManagerErrorCode) ($($dev.Problem)) | HWID: $HwId" "ERROR"
                 if ($HwId) {
                     Write-Host "   -> Buscar en DriverIdentifier: https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))" -ForegroundColor DarkGray
                 }
@@ -514,7 +527,7 @@ function Invoke-DiagnosticoTaller {
                     HwId        = $HwId
                 }
             }
-            $RutaHtmlDrivers = Export-ReporteDriversFallaHtml -DispositivosConFalla $FallasDriver -EquipoInfo$EquipoResumen
+            $RutaHtmlDrivers = Export-ReporteDriversFallaHtml -DispositivosConFalla $FallasDriver -EquipoInfo $EquipoResumen
             Write-Log "Reporte HTML de drivers con falla generado en: $RutaHtmlDrivers" "OK"
         } else {
             Write-Log "No hay dispositivos presentes con falla real de driver." "OK"
@@ -555,12 +568,16 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Sin eventos críticos que mostrar." "OK" }
 
-    # 9. Exportar Reporte HTML Unificado por Máquina
+    # 9. Exportar Reporte HTML Unificado por Máquina y abrirlo en el navegador
     try {
         $RutaUnificado = Export-DiagnosticoUnificadoHtml -EtiquetaEquipo $EtiquetaMaquina -Datos $DatosReporte
         Write-Log "Reporte HTML unificado guardado en: $RutaUnificado" "OK"
+        if (Test-Path $RutaUnificado) {
+            Start-Process -FilePath $RutaUnificado
+            Write-Log "Abriendo reporte HTML unificado en el navegador..." "OK"
+        }
     } catch {
-        Write-Log "No se pudo generar el reporte HTML unificado: $_" "WARN"
+        Write-Log "No se pudo generar o abrir el reporte HTML unificado: $_" "WARN"
     }
 
     Pause
@@ -742,4 +759,18 @@ function Show-Menu {
             '3' { Invoke-ReparacionYLimpieza }
             '4' { Invoke-OptimizacionSegura }
             '5' {
-                Invoke
+                Invoke-RespaldoTaller
+                Invoke-DiagnosticoTaller
+                Invoke-ReparacionYLimpieza
+                Invoke-OptimizacionSegura
+            }
+            '6' { Invoke-RestablecerRed }
+            '7' { Invoke-EscaneoDefender }
+            '0' { Write-Host "Saliendo..." -ForegroundColor Gray }
+            Default { Write-Host "Opción inválida." -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    } while ($Opcion -ne '0')
+}
+
+# Arrancar menú
+Show-Menu
