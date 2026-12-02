@@ -32,8 +32,8 @@ function Write-Log {
 function Invoke-DiagnosticoTaller {
     Clear-Host
     Write-Host "=== INICIANDO DIAGNÓSTICO DE SISTEMA Y HARDWARE ===" -ForegroundColor Cyan
-    
-    # 1. Info Básica y Temperatura/Batería
+
+    # 1. Info Básica del Equipo y SO
     try {
         $OS = Get-CimInstance Win32_OperatingSystem
         $CS = Get-CimInstance Win32_ComputerSystem
@@ -47,18 +47,26 @@ function Invoke-DiagnosticoTaller {
         Get-PhysicalDisk | Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus, @{N='SizeGB';E={[math]::Round($_.Size/1GB,0)}} | Format-Table -AutoSize
     } catch { Write-Log "No se pudo consultar Get-PhysicalDisk: $_" "WARN" }
 
-    # 3. Drivers con Error (ConfigManagerErrorCode != 0)
-    Write-Host "--- Dispositivos con Falla de Driver ---" -ForegroundColor Yellow
-    $FallasDriver = Get-PnpDevice | Where-Object { $_.ConfigManagerErrorCode -ne 0 }
-    if ($FallasDriver) {
-        foreach ($dev in $FallasDriver) {
-            $HwId = ($dev.HardwareID | Select-Object -First 1)
-            Write-Log "FALLA: $($dev.FriendlyName) | Código: $($dev.ConfigManagerErrorCode) | HWID: $HwId" "ERROR"
-            Write-Host "   -> Buscar en DriverIdentifier: https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))" -ForegroundColor DarkGray
+    # 3. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM)
+    Write-Host "--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
+    try {
+        $FallasDriver = Get-PnpDevice | Where-Object {
+            $_.Present -eq $true -and
+            $_.ConfigManagerErrorCode -ne 0 -and
+            $_.Problem -ne 'CM_PROB_PHANTOM'
         }
-    } else {
-        Write-Log "Todos los dispositivos PnP funcionan correctamente (Código 0)." "OK"
-    }
+        if ($FallasDriver) {
+            foreach ($dev in $FallasDriver) {
+                $HwId = ($dev.HardwareID | Select-Object -First 1)
+                Write-Log "FALLA: $($dev.FriendlyName) | Código: $($dev.ConfigManagerErrorCode) ($($dev.Problem)) | HWID: $HwId" "ERROR"
+                if ($HwId) {
+                    Write-Host "   -> Buscar en DriverIdentifier: https://www.driveridentifier.com/scan/driver_file_detail.php?inf_file_id=&hardware_id=$([uri]::EscapeDataString($HwId))" -ForegroundColor DarkGray
+                }
+            }
+        } else {
+            Write-Log "No hay dispositivos presentes con falla real de driver." "OK"
+        }
+    } catch { Write-Log "Error consultando dispositivos PnP: $_" "ERROR" }
 
     # 4. Últimos Errores Críticos / BSOD (Últimos 7 días)
     Write-Host "`n--- Eventos Críticos (Kernel-Power / BugCheck - Últimos 7 días) ---" -ForegroundColor Yellow
@@ -67,8 +75,8 @@ function Invoke-DiagnosticoTaller {
             LogName   = 'System'
             Level     = 1 # Crítico
             StartTime = (Get-Date).AddDays(-7)
-        } -ErrorAction SilentlyContinue | Select-Object -First 5 TimeCreated, Id, ProviderName, Message
-        
+        } -ErrorAction SilentlyContinue | Select-Object -First 5 TimeCreated, Id, ProviderName
+
         if ($Eventos) {
             $Eventos | Format-Table TimeCreated, Id, ProviderName -AutoSize
             Write-Log "Se encontraron eventos críticos recientes. Revisar visor o minidumps." "WARN"
@@ -86,7 +94,7 @@ function Invoke-DiagnosticoTaller {
 function Invoke-RespaldoTaller {
     Clear-Host
     Write-Host "=== CREANDO RESPALDO DE SEGURIDAD ===" -ForegroundColor Cyan
-    
+
     # 1. Punto de Restauración
     try {
         Write-Log "Habilitando y creando Punto de Restauración..."
@@ -153,20 +161,23 @@ function Invoke-OptimizacionSegura {
         Write-Log "Configurando plan de energía en Alto Rendimiento..."
         powercfg.exe /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
 
-        # 2. Desactivar hibernación (libera espacio en SSD equivalente a la RAM y evita fallos de Fast Startup)
+        # 2. Desactivar hibernación e inicio rápido
         Write-Log "Desactivando hibernación e inicio rápido..."
         powercfg.exe /hibernate off
 
-        # 3. Optimización visual (Ajustar para obtener el mejor rendimiento manteniendo suavizado de fuentes)
+        # 3. Optimización visual
         Write-Log "Aplicando ajustes visuales de respuesta rápida..."
         Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" -Name "VisualFXSetting" -Value 2 -ErrorAction SilentlyContinue
 
-        # 4. Desactivar aplicaciones en segundo plano globales (ahorra RAM/CPU en notebooks)
+        # 4. Limitar aplicaciones en segundo plano globales
         Write-Log "Limitando apps en segundo plano innecesarias..."
-        New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" -Force | Out-Null
-        Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" -Name "GlobalUserDisabled" -Value 1
+        $BgPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
+        if (-not (Test-Path $BgPath)) {
+            New-Item -Path $BgPath -Force | Out-Null
+        }
+        Set-ItemProperty -Path $BgPath -Name "GlobalUserDisabled" -Value 1
 
-        # 5. Vaciar caché DNS y reiniciar pila de red
+        # 5. Vaciar caché DNS
         Write-Log "Limpiando caché DNS..."
         Clear-DnsClientCache
 
@@ -203,7 +214,7 @@ function Show-Menu {
             '2' { Invoke-RespaldoTaller }
             '3' { Invoke-ReparacionYLimpieza }
             '4' { Invoke-OptimizacionSegura }
-            '5' { 
+            '5' {
                 Invoke-RespaldoTaller
                 Invoke-DiagnosticoTaller
                 Invoke-ReparacionYLimpieza
