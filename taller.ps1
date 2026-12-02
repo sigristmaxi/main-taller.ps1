@@ -2,8 +2,9 @@
 .SYNOPSIS
     Toolkit de Diagnóstico y Optimización para Taller - Windows 11
 .DESCRIPTION
-    Permite auditar estado de red/hardware/batería/drivers/sistema, generar reporte HTML
-    con Hardware IDs para Driver Identifier, restablecer red y aplicar optimizaciones seguras.
+    Permite auditar estado de red/hardware/batería/drivers/procesos/sistema, generar reporte HTML
+    con Hardware IDs para Driver Identifier, ejecutar análisis de Defender, restablecer red
+    y aplicar optimizaciones seguras.
     Requiere PowerShell 5.1+ o 7+ con privilegios de Administrador.
 #>
 
@@ -67,7 +68,8 @@ function Export-ReporteDriversFallaHtml {
     }
 
     $TablaFilas = ($FilasHtml -join "`n")
-    $EquipoEsc  = [System.Net.WebUtility]::HtmlEncode($EquipoInfo)$FechaGen   = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    $EquipoEsc  = [System.Net.WebUtility]::HtmlEncode($EquipoInfo)
+    $FechaGen   = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
     $HtmlDoc = @"
 <!DOCTYPE html>
@@ -90,7 +92,7 @@ function Export-ReporteDriversFallaHtml {
 </head>
 <body>
   <h1>Reporte de Dispositivos Presentes con Falla de Driver</h1>
-  <div class="meta">$EquipoEsc \vert{} Generado:$FechaGen</div>
+  <div class="meta">$EquipoEsc | Generado: $FechaGen</div>
   <table>
     <thead>
       <tr>
@@ -112,7 +114,7 @@ function Export-ReporteDriversFallaHtml {
 </html>
 "@
 
-    Set-Content -Path $RutaHtml -Value$HtmlDoc -Encoding UTF8
+    Set-Content -Path $RutaHtml -Value $HtmlDoc -Encoding UTF8
     return $RutaHtml
 }
 
@@ -127,8 +129,10 @@ function Invoke-DiagnosticoTaller {
 
     # 1. Info Básica del Equipo, SO y Carga/Temperatura CPU
     try {
-        $OS  = Get-CimInstance Win32_OperatingSystem$CS  = Get-CimInstance Win32_ComputerSystem
-        $Cpu = Get-CimInstance Win32_Processor \vert{} Select-Object -First 1$EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
+        $OS  = Get-CimInstance Win32_OperatingSystem
+        $CS  = Get-CimInstance Win32_ComputerSystem
+        $Cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
         Write-Log "Equipo: $($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB"
         Write-Log "SO: $($OS.Caption) (Compilación $($OS.BuildNumber)) | Último arranque: $($OS.LastBootUpTime)"
         if ($Cpu) {
@@ -139,9 +143,9 @@ function Invoke-DiagnosticoTaller {
     try {
         $Zonas = Get-CimInstance -Namespace "root\wmi" -ClassName "MSAcpi_ThermalZoneTemperature" -ErrorAction SilentlyContinue
         if ($Zonas) {
-            foreach ($z in$Zonas) {
+            foreach ($z in $Zonas) {
                 $TempC = [math]::Round((($z.CurrentTemperature / 10) - 273.15), 1)
-                if ($TempC -gt 0 -and$TempC -lt 130) {
+                if ($TempC -gt 0 -and $TempC -lt 130) {
                     $NivelTemp = if ($TempC -ge 85) { "WARN" } else { "OK" }
                     Write-Log "Sensor térmico ($($z.InstanceName)): $TempC °C" $NivelTemp
                 }
@@ -188,19 +192,21 @@ function Invoke-DiagnosticoTaller {
     Write-Host "`n--- Estado de Batería ---" -ForegroundColor Yellow
     try {
         $Baterias = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
-        if ($Baterias) {$StaticBat = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
+        if ($Baterias) {
+            $StaticBat = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
             $FullBat   = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryFullChargedCapacity" -ErrorAction SilentlyContinue
 
             $SaludTexto = ""
-            if ($StaticBat -and$FullBat) {
+            if ($StaticBat -and $FullBat) {
                 $s = ($StaticBat | Select-Object -First 1).DesignedCapacity
                 $f = ($FullBat | Select-Object -First 1).FullChargedCapacity
-                if ($s -gt 0 -and$f -gt 0) {
-                    $SaludPct = [math]::Round(($f / $s) * 100, 1)$SaludTexto = " | Salud estimada: $SaludPct% ($f / $s mWh)"
+                if ($s -gt 0 -and $f -gt 0) {
+                    $SaludPct = [math]::Round(($f / $s) * 100, 1)
+                    $SaludTexto = " | Salud estimada: $SaludPct% ($f / $s mWh)"
                 }
             }
 
-            foreach ($bat in$Baterias) {
+            foreach ($bat in $Baterias) {
                 $EstadoLegible = switch ($bat.BatteryStatus) {
                     1 { "Descargando" }
                     2 { "Conectada a CA / Cargando" }
@@ -222,7 +228,43 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Error consultando batería: $_" "WARN" }
 
-    # 5. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM) + Reporte HTML
+    # 5. Estado de Seguridad / Defender y Detecciones Activas
+    Write-Host "--- Estado de Windows Defender ---" -ForegroundColor Yellow
+    try {
+        $MpStatus = Get-MpComputerStatus -ErrorAction SilentlyContinue
+        if ($MpStatus) {
+            $NivelDef = if ($MpStatus.RealTimeProtectionEnabled) { "OK" } else { "WARN" }
+            Write-Log "Defender RTP: $($MpStatus.RealTimeProtectionEnabled) | Definiciones: $($MpStatus.AntivirusSignatureVersion) (Última act.: $($MpStatus.AntivirusSignatureLastUpdated))" $NivelDef
+        }
+        $Amenazas = Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.ThreatStatusID -in 1, 2 }
+        if ($Amenazas) {
+            foreach ($am in $Amenazas) {
+                Write-Log "Amenaza registrada: $($am.ThreatName) | Ruta: $($am.Resources)" "WARN"
+            }
+        } else {
+            Write-Log "Sin detecciones activas recientes en Defender." "OK"
+        }
+    } catch { Write-Log "No se pudo consultar estado de Defender: $_" "WARN" }
+
+    # 6. Procesos Activos desde Temp o AppData (Auditoría rápida)
+    Write-Host "`n--- Procesos Corriendo desde Temp o AppData ---" -ForegroundColor Yellow
+    try {
+        $ProcsSospechosos = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and (
+                $_.ExecutablePath -match '\\AppData\\' -or
+                $_.ExecutablePath -match '\\Temp\\'
+            )
+        } | Select-Object Name, ProcessId, ExecutablePath
+
+        if ($ProcsSospechosos) {
+            $ProcsSospechosos | Format-Table Name, ProcessId, ExecutablePath -AutoSize
+            Write-Log "Se detectaron $($ProcsSospechosos.Count) proceso(s) en Temp/AppData. Verificar origen si hay comportamiento extraño." "WARN"
+        } else {
+            Write-Log "No hay procesos activos ejecutándose desde Temp o AppData." "OK"
+        }
+    } catch { Write-Log "Error revisando rutas de procesos: $_" "WARN" }
+
+    # 7. Drivers con Falla Real (Presentes y sin CM_PROB_PHANTOM) + Reporte HTML
     Write-Host "`n--- Dispositivos Presentes con Falla de Driver ---" -ForegroundColor Yellow
     try {
         $FallasDriver = @(Get-PnpDevice | Where-Object {
@@ -245,7 +287,7 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Error consultando dispositivos PnP: $_" "ERROR" }
 
-    # 6. Últimos Errores Críticos / BSOD y Minidumps (Últimos 7 días)
+    # 8. Últimos Errores Críticos / BSOD y Minidumps (Últimos 7 días)
     Write-Host "`n--- Eventos Críticos (Kernel-Power / BugCheck - Últimos 7 días) ---" -ForegroundColor Yellow
     try {
         $Eventos = Get-WinEvent -FilterHashtable @{
@@ -254,7 +296,8 @@ function Invoke-DiagnosticoTaller {
             StartTime = (Get-Date).AddDays(-7)
         } -ErrorAction SilentlyContinue | Select-Object -First 5 TimeCreated, Id, ProviderName
 
-        if ($Eventos) {$Eventos | Format-Table TimeCreated, Id, ProviderName -AutoSize
+        if ($Eventos) {
+            $Eventos | Format-Table TimeCreated, Id, ProviderName -AutoSize
             Write-Log "Se encontraron eventos críticos recientes. Revisar visor o minidumps." "WARN"
         } else {
             Write-Log "Sin apagados inesperados ni BSOD registrados en los últimos 7 días." "OK"
@@ -262,7 +305,7 @@ function Invoke-DiagnosticoTaller {
 
         $MinidumpDir = "$env:windir\Minidump"
         if (Test-Path $MinidumpDir) {
-            $Dumps = Get-ChildItem -Path$MinidumpDir -Filter "*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+            $Dumps = Get-ChildItem -Path $MinidumpDir -Filter "*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
             if ($Dumps) {
                 Write-Log "Minidumps encontrados ($($Dumps.Count)). Último: $($Dumps[0].Name) ($($Dumps[0].LastWriteTime))" "WARN"
             }
@@ -383,4 +426,83 @@ function Invoke-RestablecerRed {
         netsh.exe int ip reset | Out-Null
 
         Write-Log "Red restablecida. Reiniciá el equipo para completar." "OK"
-    } catch
+    } catch {
+        Write-Log "Error al restablecer la red: $_" "ERROR"
+    }
+
+    Pause
+}
+
+# ==============================================================================
+# BLOQUE 6: ANÁLISIS RÁPIDO DE MALWARE (WINDOWS DEFENDER)
+# ==============================================================================
+function Invoke-EscaneoDefender {
+    Clear-Host
+    Write-Host "=== ANÁLISIS RÁPIDO CON WINDOWS DEFENDER ===" -ForegroundColor Cyan
+    Write-Host "AVISO: Actualiza firmas (si hay red) y ejecuta análisis rápido.`n" -ForegroundColor Yellow
+
+    try {
+        Write-Log "Actualizando definiciones de seguridad..."
+        Update-MpSignature -ErrorAction SilentlyContinue
+
+        Write-Log "Iniciando análisis rápido (QuickScan)..."
+        Start-MpScan -ScanType QuickScan
+
+        $Amenazas = Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.ThreatStatusID -in 1, 2 }
+        if ($Amenazas) {
+            foreach ($am in $Amenazas) {
+                Write-Log "Amenaza detectada: $($am.ThreatName) | Ruta: $($am.Resources)" "ERROR"
+            }
+        } else {
+            Write-Log "Análisis rápido finalizado sin amenazas activas detectadas." "OK"
+        }
+    } catch {
+        Write-Log "Error durante el análisis de Defender: $_" "ERROR"
+    }
+
+    Pause
+}
+
+# ==============================================================================
+# MENÚ PRINCIPAL INTERACTIVO
+# ==============================================================================
+function Show-Menu {
+    do {
+        Clear-Host
+        Write-Host "==========================================================" -ForegroundColor Cyan
+        Write-Host "       MS SOLUCIONES INFORMÁTICAS - TOOLKIT TALLER        " -ForegroundColor White
+        Write-Host "==========================================================" -ForegroundColor Cyan
+        Write-Host " Logs guardados en: $LogDir" -ForegroundColor DarkGray
+        Write-Host ""
+        Write-Host "  [1] Diagnóstico Completo (Red, CPU, Discos, Batería, Drivers, BSOD)" -ForegroundColor Green
+        Write-Host "  [2] Crear Punto de Restauración + Respaldo de Drivers" -ForegroundColor Yellow
+        Write-Host "  [3] Reparar Sistema (DISM + SFC) y Limpiar Temporales" -ForegroundColor Cyan
+        Write-Host "  [4] Aplicar Optimización Segura (Energía, RAM, Visual)" -ForegroundColor Cyan
+        Write-Host "  [5] Ejecutar TODO en secuencia (2 -> 1 -> 3 -> 4)" -ForegroundColor Magenta
+        Write-Host "  [6] Restablecer Red y Winsock (Requiere reinicio)" -ForegroundColor Yellow
+        Write-Host "  [7] Análisis Rápido de Malware (Windows Defender)" -ForegroundColor Green
+        Write-Host "  [0] Salir" -ForegroundColor Red
+        Write-Host ""
+        $Opcion = Read-Host "Seleccioná una opción"
+
+        switch ($Opcion) {
+            '1' { Invoke-DiagnosticoTaller }
+            '2' { Invoke-RespaldoTaller }
+            '3' { Invoke-ReparacionYLimpieza }
+            '4' { Invoke-OptimizacionSegura }
+            '5' {
+                Invoke-RespaldoTaller
+                Invoke-DiagnosticoTaller
+                Invoke-ReparacionYLimpieza
+                Invoke-OptimizacionSegura
+            }
+            '6' { Invoke-RestablecerRed }
+            '7' { Invoke-EscaneoDefender }
+            '0' { Write-Host "Saliendo..." -ForegroundColor Gray }
+            Default { Write-Host "Opción inválida." -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    } while ($Opcion -ne '0')
+}
+
+# Arrancar menú
+Show-Menu
