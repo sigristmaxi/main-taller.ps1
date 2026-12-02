@@ -3,7 +3,7 @@
     Toolkit de Diagnóstico y Optimización para Taller - Windows 11
 .DESCRIPTION
     Permite auditar estado de hardware/batería/drivers/sistema, generar reporte HTML
-    con Hardware IDs para Driver Identifier y aplicar optimizaciones seguras.
+    con Hardware IDs para Driver Identifier, restablecer red y aplicar optimizaciones seguras.
     Requiere PowerShell 5.1+ o 7+ con privilegios de Administrador.
 #>
 
@@ -126,26 +126,59 @@ function Invoke-DiagnosticoTaller {
 
     $EquipoResumen = "Equipo Windows 11"
 
-    # 1. Info Básica del Equipo y SO
+    # 1. Info Básica del Equipo, SO y Carga/Temperatura CPU
     try {
-        $OS = Get-CimInstance Win32_OperatingSystem
-        $CS = Get-CimInstance Win32_ComputerSystem
+        $OS  = Get-CimInstance Win32_OperatingSystem
+        $CS  = Get-CimInstance Win32_ComputerSystem
+        $Cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
         $EquipoResumen = "$($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB | $($OS.Caption) (Build $($OS.BuildNumber))"
         Write-Log "Equipo: $($CS.Manufacturer) $($CS.Model) | RAM: $([math]::Round($CS.TotalPhysicalMemory / 1GB, 2)) GB"
         Write-Log "SO: $($OS.Caption) (Compilación $($OS.BuildNumber)) | Último arranque: $($OS.LastBootUpTime)"
-    } catch { Write-Log "Error leyendo info del sistema: $_" "ERROR" }
+        if ($Cpu) {
+            Write-Log "CPU: $($Cpu.Name) | Carga actual: $($Cpu.LoadPercentage)%"
+        }
+    } catch { Write-Log "Error leyendo info del sistema/CPU: $_" "ERROR" }
 
-    # 2. Salud de Discos Físicos
-    Write-Host "`n--- Estado de Unidades de Almacenamiento ---" -ForegroundColor Yellow
+    try {
+        $Zonas = Get-CimInstance -Namespace "root\wmi" -ClassName "MSAcpi_ThermalZoneTemperature" -ErrorAction SilentlyContinue
+        if ($Zonas) {
+            foreach ($z in $Zonas) {
+                $TempC = [math]::Round((($z.CurrentTemperature / 10) - 273.15), 1)
+                if ($TempC -gt 0 -and $TempC -lt 130) {
+                    $NivelTemp = if ($TempC -ge 85) { "WARN" } else { "OK" }
+                    Write-Log "Sensor térmico ($($z.InstanceName)): $TempC °C" $NivelTemp
+                }
+            }
+        } else {
+            Write-Log "Sensores térmicos ACPI no expuestos por firmware/driver." "WARN"
+        }
+    } catch { Write-Log "No se pudo consultar temperatura térmica: $_" "WARN" }
+
+    # 2. Salud de Discos Físicos y Espacio Libre
+    Write-Host "`n--- Estado de Unidades de Almacenamiento y Espacio ---" -ForegroundColor Yellow
     try {
         Get-PhysicalDisk | Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus, @{N='SizeGB';E={[math]::Round($_.Size/1GB,0)}} | Format-Table -AutoSize
-    } catch { Write-Log "No se pudo consultar Get-PhysicalDisk: $_" "WARN" }
+        Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, VolumeName, @{N='LibreGB';E={[math]::Round($_.FreeSpace/1GB,1)}}, @{N='TotalGB';E={[math]::Round($_.Size/1GB,1)}} | Format-Table -AutoSize
+    } catch { Write-Log "No se pudo consultar discos/volúmenes: $_" "WARN" }
 
-    # 3. Estado de Batería y Reporte HTML
+    # 3. Estado de Batería, Desgaste Real y Reporte HTML
     Write-Host "--- Estado de Batería ---" -ForegroundColor Yellow
     try {
         $Baterias = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
         if ($Baterias) {
+            $StaticBat = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
+            $FullBat   = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryFullChargedCapacity" -ErrorAction SilentlyContinue
+
+            $SaludTexto = ""
+            if ($StaticBat -and $FullBat) {
+                $s = ($StaticBat | Select-Object -First 1).DesignedCapacity
+                $f = ($FullBat | Select-Object -First 1).FullChargedCapacity
+                if ($s -gt 0 -and $f -gt 0) {
+                    $SaludPct = [math]::Round(($f / $s) * 100, 1)
+                    $SaludTexto = " | Salud estimada: $SaludPct% ($f / $s mWh)"
+                }
+            }
+
             foreach ($bat in $Baterias) {
                 $EstadoLegible = switch ($bat.BatteryStatus) {
                     1 { "Descargando" }
@@ -155,8 +188,9 @@ function Invoke-DiagnosticoTaller {
                     5 { "Crítica" }
                     default { "Código $($bat.BatteryStatus)" }
                 }
-                Write-Log "Batería: $($bat.Name) | Carga: $($bat.EstimatedChargeRemaining)% | Estado: $EstadoLegible" "OK"
+                Write-Log "Batería: $($bat.Name) | Carga: $($bat.EstimatedChargeRemaining)% | Estado: $EstadoLegible$SaludTexto" "OK"
             }
+
             $ReporteBat = "$LogDir\BatteryReport_$(Get-Date -Format 'yyyyMMdd_HHmmss').html"
             powercfg.exe /batteryreport /output "$ReporteBat" | Out-Null
             if (Test-Path $ReporteBat) {
@@ -190,7 +224,7 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "Error consultando dispositivos PnP: $_" "ERROR" }
 
-    # 5. Últimos Errores Críticos / BSOD (Últimos 7 días)
+    # 5. Últimos Errores Críticos / BSOD y Minidumps (Últimos 7 días)
     Write-Host "`n--- Eventos Críticos (Kernel-Power / BugCheck - Últimos 7 días) ---" -ForegroundColor Yellow
     try {
         $Eventos = Get-WinEvent -FilterHashtable @{
@@ -205,6 +239,14 @@ function Invoke-DiagnosticoTaller {
         } else {
             Write-Log "Sin apagados inesperados ni BSOD registrados en los últimos 7 días." "OK"
         }
+
+        $MinidumpDir = "$env:windir\Minidump"
+        if (Test-Path $MinidumpDir) {
+            $Dumps = Get-ChildItem -Path $MinidumpDir -Filter "*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+            if ($Dumps) {
+                Write-Log "Minidumps encontrados ($($Dumps.Count)). Último: $($Dumps[0].Name) ($($Dumps[0].LastWriteTime))" "WARN"
+            }
+        }
     } catch { Write-Log "Sin eventos críticos que mostrar." "OK" }
 
     Pause
@@ -217,7 +259,6 @@ function Invoke-RespaldoTaller {
     Clear-Host
     Write-Host "=== CREANDO RESPALDO DE SEGURIDAD ===" -ForegroundColor Cyan
 
-    # 1. Punto de Restauración
     try {
         Write-Log "Habilitando y creando Punto de Restauración..."
         Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue
@@ -227,7 +268,6 @@ function Invoke-RespaldoTaller {
         Write-Log "No se pudo crear Punto de Restauración (puede haber uno reciente en <24hs): $_" "WARN"
     }
 
-    # 2. Exportar Drivers de Terceros actuales
     $DriverBackupPath = "$LogDir\DriversBackup_$(Get-Date -Format 'yyyyMMdd')"
     try {
         Write-Log "Exportando drivers actuales a $DriverBackupPath..."
@@ -249,7 +289,6 @@ function Invoke-ReparacionYLimpieza {
     Write-Host "=== REPARACIÓN DE ARCHIVOS DE SISTEMA Y LIMPIEZA ===" -ForegroundColor Cyan
     Write-Host "AVISO: Este proceso puede demorar varios minutos según el disco." -ForegroundColor Yellow
 
-    # 1. DISM + SFC
     try {
         Write-Log "Ejecutando DISM RestoreHealth..."
         DISM.exe /Online /Cleanup-Image /RestoreHealth
@@ -258,7 +297,6 @@ function Invoke-ReparacionYLimpieza {
         Write-Log "Reparación de imagen finalizada." "OK"
     } catch { Write-Log "Error en DISM/SFC: $_" "ERROR" }
 
-    # 2. Limpieza de Temporales y Caché de Windows Update
     try {
         Write-Log "Limpiando archivos temporales y caché de actualizaciones..."
         Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue
@@ -279,19 +317,15 @@ function Invoke-OptimizacionSegura {
     Write-Host "Nota: Mantiene intactos Windows Defender, Windows Update y Microsoft Store.`n" -ForegroundColor DarkGray
 
     try {
-        # 1. Plan de Energía Alto Rendimiento
         Write-Log "Configurando plan de energía en Alto Rendimiento..."
         powercfg.exe /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
 
-        # 2. Desactivar hibernación e inicio rápido
         Write-Log "Desactivando hibernación e inicio rápido..."
         powercfg.exe /hibernate off
 
-        # 3. Optimización visual
         Write-Log "Aplicando ajustes visuales de respuesta rápida..."
         Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" -Name "VisualFXSetting" -Value 2 -ErrorAction SilentlyContinue
 
-        # 4. Limitar aplicaciones en segundo plano globales
         Write-Log "Limitando apps en segundo plano innecesarias..."
         $BgPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
         if (-not (Test-Path $BgPath)) {
@@ -299,13 +333,38 @@ function Invoke-OptimizacionSegura {
         }
         Set-ItemProperty -Path $BgPath -Name "GlobalUserDisabled" -Value 1
 
-        # 5. Vaciar caché DNS
         Write-Log "Limpiando caché DNS..."
         Clear-DnsClientCache
 
         Write-Log "Optimización aplicada. Se recomienda reiniciar el equipo." "OK"
     } catch {
         Write-Log "Error aplicando optimizaciones: $_" "ERROR"
+    }
+
+    Pause
+}
+
+# ==============================================================================
+# BLOQUE 5: RESTABLECER RED Y WINSOCK
+# ==============================================================================
+function Invoke-RestablecerRed {
+    Clear-Host
+    Write-Host "=== RESTABLECER PILA DE RED Y WINSOCK ===" -ForegroundColor Cyan
+    Write-Host "AVISO: Requiere reiniciar el equipo para aplicar por completo.`n" -ForegroundColor Yellow
+
+    try {
+        Write-Log "Limpiando caché DNS..."
+        Clear-DnsClientCache
+
+        Write-Log "Restableciendo Winsock..."
+        netsh.exe winsock reset | Out-Null
+
+        Write-Log "Restableciendo configuración IPv4 / IPv6..."
+        netsh.exe int ip reset | Out-Null
+
+        Write-Log "Red restablecida. Reiniciá el equipo para completar." "OK"
+    } catch {
+        Write-Log "Error al restablecer la red: $_" "ERROR"
     }
 
     Pause
@@ -322,11 +381,12 @@ function Show-Menu {
         Write-Host "==========================================================" -ForegroundColor Cyan
         Write-Host " Logs guardados en: $LogDir" -ForegroundColor DarkGray
         Write-Host ""
-        Write-Host "  [1] Diagnóstico Completo (Discos, Batería, Drivers, BSOD) [Solo Lectura]" -ForegroundColor Green
+        Write-Host "  [1] Diagnóstico Completo (CPU, Discos, Batería, Drivers, BSOD)" -ForegroundColor Green
         Write-Host "  [2] Crear Punto de Restauración + Respaldo de Drivers" -ForegroundColor Yellow
         Write-Host "  [3] Reparar Sistema (DISM + SFC) y Limpiar Temporales" -ForegroundColor Cyan
         Write-Host "  [4] Aplicar Optimización Segura (Energía, RAM, Visual)" -ForegroundColor Cyan
         Write-Host "  [5] Ejecutar TODO en secuencia (2 -> 1 -> 3 -> 4)" -ForegroundColor Magenta
+        Write-Host "  [6] Restablecer Red y Winsock (Requiere reinicio)" -ForegroundColor Yellow
         Write-Host "  [0] Salir" -ForegroundColor Red
         Write-Host ""
         $Opcion = Read-Host "Seleccioná una opción"
@@ -342,6 +402,7 @@ function Show-Menu {
                 Invoke-ReparacionYLimpieza
                 Invoke-OptimizacionSegura
             }
+            '6' { Invoke-RestablecerRed }
             '0' { Write-Host "Saliendo..." -ForegroundColor Gray }
             Default { Write-Host "Opción inválida." -ForegroundColor Red; Start-Sleep -Seconds 1 }
         }
