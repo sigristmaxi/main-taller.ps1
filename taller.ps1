@@ -246,21 +246,43 @@ function Invoke-DiagnosticoTaller {
         }
     } catch { Write-Log "No se pudo consultar estado de Defender: $_" "WARN" }
 
-    # 6. Procesos Activos desde Temp o AppData (Auditoría rápida)
-    Write-Host "`n--- Procesos Corriendo desde Temp o AppData ---" -ForegroundColor Yellow
+    # 6. Procesos Activos desde Temp o AppData (Filtrando rutas comunes de AppData)
+    Write-Host "`n--- Procesos en Temp o AppData (Sin Rutas Comunes) ---" -ForegroundColor Yellow
     try {
+        $RutasComunesAppData = @(
+            '\\AppData\\Local\\Google\\Chrome\\',
+            '\\AppData\\Local\\Microsoft\\Edge\\',
+            '\\AppData\\Local\\Discord\\',
+            '\\AppData\\Roaming\\discord\\',
+            '\\AppData\\Local\\Microsoft\\OneDrive\\',
+            '\\AppData\\Local\\Microsoft\\Teams\\',
+            '\\AppData\\Local\\Programs\\Microsoft VS Code\\',
+            '\\AppData\\Roaming\\Spotify\\'
+        )
+
         $ProcsSospechosos = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ExecutablePath -and (
-                $_.ExecutablePath -match '\\AppData\\' -or
-                $_.ExecutablePath -match '\\Temp\\'
-            )
+            if (-not $_.ExecutablePath) { return $false }
+            $ruta = $_.ExecutablePath
+            $esTemp = $ruta -match '\\Temp\\'
+            $esAppDataRaro = $false
+            if ($ruta -match '\\AppData\\') {
+                $esComun = $false
+                foreach ($comun in $RutasComunesAppData) {
+                    if ($ruta -like "*$comun*") {
+                        $esComun = $true
+                        break
+                    }
+                }
+                if (-not $esComun) { $esAppDataRaro = $true }
+            }
+            return ($esTemp -or $esAppDataRaro)
         } | Select-Object Name, ProcessId, ExecutablePath
 
         if ($ProcsSospechosos) {
             $ProcsSospechosos | Format-Table Name, ProcessId, ExecutablePath -AutoSize
-            Write-Log "Se detectaron $($ProcsSospechosos.Count) proceso(s) en Temp/AppData. Verificar origen si hay comportamiento extraño." "WARN"
+            Write-Log "Se detectaron $($ProcsSospechosos.Count) proceso(s) en Temp o rutas AppData poco comunes." "WARN"
         } else {
-            Write-Log "No hay procesos activos ejecutándose desde Temp o AppData." "OK"
+            Write-Log "No hay procesos activos en Temp o rutas AppData fuera de lo común." "OK"
         }
     } catch { Write-Log "Error revisando rutas de procesos: $_" "WARN" }
 
