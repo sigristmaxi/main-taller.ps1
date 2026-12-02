@@ -369,10 +369,10 @@ function Invoke-DiagnosticoTaller {
                 if ($Ping) {
                     $AvgMs = [math]::Round((($Ping | Measure-Object -Property ResponseTime -Average).Average), 1)
                     Write-Log "Conectividad hacia $destino : OK (latencia promedio ${AvgMs} ms)" "OK"
-                    $PingsResumen += "$destino: ${AvgMs} ms"
+                    $PingsResumen += "${destino}: ${AvgMs} ms"
                 } else {
                     Write-Log "Sin respuesta ICMP hacia $destino (posible sin internet o ICMP bloqueado)." "WARN"
-                    $PingsResumen += "$destino: Sin respuesta"
+                    $PingsResumen += "${destino}: Sin respuesta"
                 }
             }
             $TextoPing = ($PingsResumen -join " / ")
