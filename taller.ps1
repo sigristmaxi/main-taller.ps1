@@ -70,7 +70,14 @@ function Get-ProgramasInstaladosTaller {
         }
     }
 
-    $Ordenados = @($Programas | Sort-Object Nombre -Unique)
+    $Deduplicados = @($Programas | Group-Object -Property {
+        $n = $_.Nombre.ToLower() -replace '\bversi[oó]n\b', '' -replace '\((64|32)[- ]?bit\)', '' -replace '\s+', ' '
+        "$($n.Trim())|$($_.Version.ToLower().Trim())"
+    } | ForEach-Object {
+        $_.Group | Sort-Object { if ($_.Instalado -ne "N/D") { 0 } else { 1 } } | Select-Object -First 1
+    })
+
+    $Ordenados = @($Deduplicados | Sort-Object Nombre)
     return @{
         Total   = $Ordenados.Count
         Consola = @($Ordenados | Select-Object -First $LimiteConsola)
@@ -248,7 +255,7 @@ function Export-DiagnosticoUnificadoHtml {
 
     $FilasRed = if ($RedArr.Count -gt 0) {
         ($RedArr | ForEach-Object {
-            "<tr><td><strong>$(Convert-ToHtmlEncoded $_.Adaptador)</strong></td><td><code>$(Convert-ToHtmlEncoded $_.IP)</code></td><td>$(Convert-ToHtmlEncoded $_.Gateway)</td><td>$(Convert-ToHtmlEncoded $_.DNS)</td><td>$(Convert-ToHtmlEncoded $_.Conectividad)</td></tr>"
+            "<tr><td><strong>$(Convert-ToHtmlEncoded $_.Adaptador)</strong></td><td class=`"nowrap`"><code>$(Convert-ToHtmlEncoded $_.IP)</code></td><td>$(Convert-ToHtmlEncoded $_.Gateway)</td><td>$(Convert-ToHtmlEncoded $_.DNS)</td><td>$(Convert-ToHtmlEncoded $_.Conectividad)</td></tr>"
         }) -join "`n"
     } else { "<tr><td colspan='5'>Sin adaptadores activos o sin datos de red</td></tr>" }
 
@@ -353,6 +360,8 @@ function Export-DiagnosticoUnificadoHtml {
   th { background: var(--card2); color: #f8fafc; font-weight: 600; font-size: 12px; }
   tr:last-child td { border-bottom: none; }
   code { background: #090d14; border: 1px solid #1e293b; padding: 2px 6px; border-radius: 5px; color: #7dd3fc; font-size: 12px; word-break: break-all; }
+  .nowrap { white-space: nowrap; }
+  .nowrap code { word-break: normal; }
 
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
   .badge-ok { background: var(--ok-bg); color: var(--ok-tx); border: 1px solid rgba(34,197,94,.35); }
